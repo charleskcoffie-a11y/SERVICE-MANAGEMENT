@@ -9,7 +9,10 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>,
 );
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+// TV screens only show the timer, so leave them as a plain web page.
+const isTVMode = new URLSearchParams(window.location.search).get('mode') === 'tv';
+
+if (import.meta.env.PROD && !isTVMode && 'serviceWorker' in navigator) {
   navigator.serviceWorker
     .register(`${import.meta.env.BASE_URL}sw.js`)
     .catch((error) => console.error('Service worker registration failed:', error));
