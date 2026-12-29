@@ -45,6 +45,8 @@ import {
 import { db, auth } from './firebase';
 import { ServiceItem, ServiceState, ServiceStatus, ServiceType, ServiceLog, CommonItem } from './types';
 import { TimePicker } from './components/TimePicker';
+import { InstallPrompt } from './components/InstallPrompt';
+import { OfflineNotice } from './components/OfflineNotice';
 
 enum OperationType {
   CREATE = 'create',
@@ -1208,10 +1210,10 @@ export default function App() {
             <div className="w-8 h-8 bg-emerald-500 rounded-lg flex items-center justify-center">
               <Clock className="w-5 h-5 text-black" />
             </div>
-            <span className="font-bold tracking-tight text-lg">SERVICE TIMER</span>
+            <span className={`font-bold tracking-tight text-lg ${isAdminUnlocked ? 'hidden sm:inline' : ''}`}>SERVICE TIMER</span>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-1 sm:gap-4">
             <button 
               onClick={() => setView('display')}
               className={`p-2 rounded-lg transition-colors ${view === 'display' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
@@ -1245,11 +1247,11 @@ export default function App() {
               </>
             )}
             
-            <div className="h-6 w-px bg-white/10 mx-2" />
+            <div className="hidden sm:block h-6 w-px bg-white/10 mx-2" />
             
             {isAdminUnlocked ? (
               <div className="flex items-center gap-3">
-                <span className="text-xs uppercase tracking-widest text-emerald-400">
+                <span className="hidden md:inline text-xs uppercase tracking-widest text-emerald-400">
                   {adminRole === 'master' ? 'Super Master' : `${selectedSociety || 'Society'} Admin`}
                 </span>
                 <button
@@ -1258,7 +1260,7 @@ export default function App() {
                   className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-emerald-400 bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-full transition-colors"
                 >
                   {tvLinkCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Tv className="w-3.5 h-3.5" />}
-                  {tvLinkCopied ? 'Copied!' : 'TV Link'}
+                  <span className="hidden sm:inline">{tvLinkCopied ? 'Copied!' : 'TV Link'}</span>
                 </button>
                 <button onClick={handleLogout} className="text-sm text-zinc-400 hover:text-white">Lock</button>
               </div>
@@ -2095,6 +2097,9 @@ export default function App() {
           </div>
         </footer>
       )}
+
+      <OfflineNotice />
+      {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt />}
 
       {/* Global Time Picker Overlay */}
       <TimePicker 
