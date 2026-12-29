@@ -1,8 +1,8 @@
 {
-  "projectId": "",
-  "appId": "",
-  "apiKey": "",
-  "authDomain": "",
-  "storageBucket": "",
-  "messagingSenderId": ""
+  "projectId": "bright-steward-timer",
+  "appId": "1:732888108820:web:91818e2d81d895a29dfc01",
+  "apiKey": "AIzaSyDZ-Wj10JnelrDAv0cg41tlkog9Ren8-Rg",
+  "authDomain": "bright-steward-timer.firebaseapp.com",
+  "storageBucket": "bright-steward-timer.firebasestorage.app",
+  "messagingSenderId": "732888108820"
 }
