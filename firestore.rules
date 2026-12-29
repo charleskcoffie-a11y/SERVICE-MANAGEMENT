@@ -1,87 +1,123 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
+    function signedIn() {
+      return request.auth != null;
     }
 
-    // ===============================================================
-    // Service Items
-    // ===============================================================
-    match /service_items/{itemId} {
-      allow read: if true;
-      allow create: if 
-        hasOnlyAllowedFields(['title', 'duration', 'order']) &&
-        request.resource.data.title is string &&
-        request.resource.data.duration is number &&
-        request.resource.data.order is number;
-      allow update: if
-        hasOnlyAllowedFields(['title', 'duration', 'order']) &&
-        (request.resource.data.title is string || !('title' in request.resource.data)) &&
-        (request.resource.data.duration is number || !('duration' in request.resource.data)) &&
-        (request.resource.data.order is number || !('order' in request.resource.data));
-      allow delete: if true;
+    // Added by hand in the Firebase console. Nobody can add themselves from the app.
+    function isPlatformAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid));
     }
 
-    // ===============================================================
-    // Service Types
-    // ===============================================================
-    match /service_types/{typeId} {
-      allow read: if true;
-      allow create: if
-        hasOnlyAllowedFields(['name', 'startTime', 'endTime', 'duration']) &&
-        request.resource.data.name is string &&
-        request.resource.data.startTime is string &&
-        request.resource.data.endTime is string &&
-        request.resource.data.duration is number;
-      allow update: if
-        hasOnlyAllowedFields(['name', 'startTime', 'endTime', 'duration']) &&
-        (request.resource.data.name is string || !('name' in request.resource.data)) &&
-        (request.resource.data.startTime is string || !('startTime' in request.resource.data)) &&
-        (request.resource.data.endTime is string || !('endTime' in request.resource.data)) &&
-        (request.resource.data.duration is number || !('duration' in request.resource.data));
-      allow delete: if true;
+    function org(orgId) {
+      return get(/databases/$(database)/documents/orgs/$(orgId)).data;
     }
 
-    // ===============================================================
-    // Service Config/State
-    // ===============================================================
-    match /service_config/current {
-      allow read: if true;
-      allow write: if true;
+    function isMember(orgId) {
+      return signedIn() && org(orgId).ownerUid == request.auth.uid;
     }
 
-    match /service_config/connection_test {
-      allow read: if true;
+    function licenseIsGood(key) {
+      let license = get(/databases/$(database)/documents/licenses/$(key)).data;
+      return license.active == true && request.time < license.paidUntil;
     }
 
-    // ===============================================================
-    // Common Items
-    // ===============================================================
-    match /common_items/{itemId} {
-      allow read: if true;
-      allow write: if true;
+    // The trial length also appears in src/account.ts, which only controls what the screen says.
+    function isActive(orgId) {
+      return request.time < org(orgId).createdAt + duration.value(30, 'd')
+        || (org(orgId).licenseKey != null && licenseIsGood(org(orgId).licenseKey));
     }
 
-    // ===============================================================
-    // Service Logs
-    // ===============================================================
-    match /service_logs/{logId} {
-      allow read, write: if true;
+    match /platform_admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
     }
 
-    // ===============================================================
-    // Config (password hashes, app settings)
-    // ===============================================================
-    match /config/{document} {
-      allow read, write: if true;
+    // Links a login to its organization. It can never change, so one login gets one trial.
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['orgId'])
+        && request.resource.data.orgId is string
+        && getAfter(/databases/$(database)/documents/orgs/$(request.resource.data.orgId)).data.ownerUid == uid;
     }
 
-    // ===============================================================
-    // Society-scoped collections (mirrors root rules)
-    // ===============================================================
-    match /societies/{societyId}/{document=**} {
-      allow read, write: if true;
+    match /orgs/{orgId} {
+      allow get: if isPlatformAdmin() || (signedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isPlatformAdmin();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['name', 'ownerUid', 'ownerEmail', 'createdAt', 'licenseKey'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.licenseKey == null
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.orgId == orgId;
+
+      // The only change an organization can make is to put in a license key that is now its own.
+      allow update: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['licenseKey'])
+        && request.resource.data.licenseKey is string
+        && getAfter(/databases/$(database)/documents/licenses/$(request.resource.data.licenseKey)).data.orgId == orgId;
+
+      // What the TV monitor shows. It has no login: knowing the long random organization id is
+      // what lets it read, and it can never write.
+      match /service_items/{id} {
+        allow read: if isMember(orgId) || isActive(orgId);
+        allow write: if isMember(orgId) && isActive(orgId);
+      }
+      match /service_types/{id} {
+        allow read: if isMember(orgId) || isActive(orgId);
+        allow write: if isMember(orgId) && isActive(orgId);
+      }
+      match /service_config/{id} {
+        allow read: if isMember(orgId) || isActive(orgId);
+        allow write: if isMember(orgId) && isActive(orgId);
+      }
+
+      // Operator only.
+      match /common_items/{id} {
+        allow read: if isMember(orgId);
+        allow write: if isMember(orgId) && isActive(orgId);
+      }
+      match /service_logs/{id} {
+        allow read: if isMember(orgId);
+        allow write: if isMember(orgId) && isActive(orgId);
+      }
+    }
+
+    // One key per organization. Once used, a key belongs to that organization for good.
+    match /licenses/{key} {
+      allow get: if signedIn();
+      allow list, create: if isPlatformAdmin();
+      allow update: if isPlatformAdmin()
+        || (signedIn()
+          && resource.data.orgId == null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['orgId'])
+          && request.resource.data.orgId is string
+          && getAfter(/databases/$(database)/documents/orgs/$(request.resource.data.orgId)).data.ownerUid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/orgs/$(request.resource.data.orgId)).data.licenseKey == key);
+    }
+
+    // Short codes that connect a TV: the TV shows one, and the operator types it in within 15 minutes.
+    match /monitor_codes/{code} {
+      function isFresh() {
+        return request.time < resource.data.createdAt + duration.value(15, 'm');
+      }
+      allow get: if resource == null || isFresh();
+      allow create: if code.matches('[A-Z2-9]{6}')
+        && request.resource.data.keys().hasOnly(['createdAt', 'orgId'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.orgId == null;
+      allow update: if signedIn() && isFresh()
+        && resource.data.orgId == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['orgId'])
+        && request.resource.data.orgId is string
+        && isMember(request.resource.data.orgId);
     }
   }
 }

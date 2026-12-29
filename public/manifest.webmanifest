@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Service Timer",
-  "short_name": "Service Timer",
+  "name": "Bright Steward Timer",
+  "short_name": "Steward Timer",
   "description": "A timer and order of service manager for church services and events.",
   "start_url": "./",
   "scope": "./",

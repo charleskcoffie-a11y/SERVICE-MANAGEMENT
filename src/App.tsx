@@ -16,15 +16,10 @@ import {
   ChevronDown,
   Monitor,
   LayoutDashboard,
-  LogIn,
-  LogOut,
   AlertCircle,
   History,
   Download,
-  Calendar,
-  Tv,
-  Copy,
-  Check
+  Calendar
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -42,6 +37,7 @@ import {
   addDoc,
   limit
 } from 'firebase/firestore';
+import { APP_NAME } from './brand';
 import { db, auth } from './firebase';
 import { ServiceItem, ServiceState, ServiceStatus, ServiceType, ServiceLog, CommonItem } from './types';
 import { TimePicker } from './components/TimePicker';
@@ -95,102 +91,47 @@ const handleFirestoreError = (error: any, operationType: OperationType, path: st
 };
 
 const INITIAL_ITEMS = [
-  "PROCESSING",
-  "INTROIT",
-  "PRESENTATION OF COLORS",
-  "CALL TO WORSHIP",
-  "PRAISE AND ADORATION",
-  "BIBLE STUDIES",
-  "BIBLE READING",
-  "ANTHEM BY CHURCH CHOIR",
-  "TITHE AND OFFERING",
-  "THANKGIVING",
-  "KOFR & AMA ANNOUNCEMENT"
+  'OPENING PRAYER',
+  'WELCOME',
+  'PRAISE AND WORSHIP',
+  'BIBLE READING',
+  'SERMON',
+  'OFFERING',
+  'ANNOUNCEMENTS',
+  'CLOSING PRAYER',
+  'END OF SERVICE'
 ];
 
 const COMMON_ITEMS = [
   ...INITIAL_ITEMS,
-  "OPENING PRAYER",
-  "WELCOME ADDRESS",
-  "SERMON",
-  "COMMUNION",
-  "BENEDICTION",
-  "CLOSING PRAYER",
-  "END OF SERVICE"
+  'CALL TO WORSHIP',
+  'CHOIR',
+  'TESTIMONIES',
+  'COMMUNION',
+  'BENEDICTION'
 ];
 
 const DEFAULT_SERVICE_TYPES = [
-  'Divine Service',
+  'Sunday Service',
   'Communion Service',
-  'Harvest',
-  'Harvest Launching',
   'Prayer Service'
 ];
 
 const STALE_ITEM_TIMER_MS = 1000 * 60 * 60 * 6;
 const STALE_SERVICE_TIMER_MS = 1000 * 60 * 60 * 12;
 const STALE_APP_STATE_MS = 1000 * 60 * 60 * 6;
-const DEFAULT_SOCIETIES = ['GMCT', 'St Pauls Baltemore'];
-const STATIC_MASTER_PASSWORD = (import.meta.env.VITE_MASTER_ADMIN_PASSWORD as string | undefined) || 'admin123';
-const STATIC_SOCIETY_PASSWORDS = parseSocietyPasswordConfig(import.meta.env.VITE_SOCIETY_ADMIN_PASSWORDS_JSON as string | undefined);
-const STATIC_ADMIN_SESSION_KEY = 'service-management-admin-session';
-const STATIC_SELECTED_SOCIETY_KEY = 'service-management-selected-society';
-const STATIC_ADMIN_UNLOCK_KEY = 'service-management-admin-unlocked';
-
-type AdminRole = 'master' | 'society';
-
-interface AdminSessionSnapshot {
-  role: AdminRole;
-  society: string | null;
+export interface AppProps {
+  org: { id: string; name: string };
+  // False on the TV display, which shows the timer without a login.
+  canEdit: boolean;
+  isTVMode?: boolean;
+  // Buttons for the account and the TV monitor, shown to the operator.
+  navActions?: React.ReactNode;
+  // Called when the database refuses access, such as after a trial or license ends.
+  onAccessLost: () => void;
 }
 
-function parseSocietyPasswordConfig(rawValue: string | undefined): Record<string, string> {
-  if (!rawValue) return {};
-
-  try {
-    const parsed = JSON.parse(rawValue) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-
-    return Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>)
-        .map(([society, password]) => [society.trim(), String(password ?? '').trim()] as const)
-        .filter(([society, password]) => society.length > 0 && password.length > 0)
-    );
-  } catch {
-    return {};
-  }
-}
-
-function normalizeSocietyName(value: string): string {
-  return value.trim().toLowerCase();
-}
-
-function slugifySocietyName(value: string): string {
-  return normalizeSocietyName(value)
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
-function resolveSocietyName(value: string, options: string[]): string {
-  const normalizedValue = normalizeSocietyName(value);
-  const match = options.find((option) => normalizeSocietyName(option) === normalizedValue);
-  return match || value.trim();
-}
-
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode('svc-mgmt:' + password);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-export default function App() {
-  const isStaticPagesHost = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
-  const isTVMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'tv';
+export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, navActions, onAccessLost }: AppProps) {
   const [items, setItems] = useState<ServiceItem[]>([]);
   const [serviceTypes, setServiceTypes] = useState<ServiceType[]>([]);
   const [commonItems, setCommonItems] = useState<CommonItem[]>([]);
@@ -205,15 +146,7 @@ export default function App() {
     remainingSeconds: 0,
     timerThreshold: 120
   });
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
-  const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
-  const [adminPasswordInput, setAdminPasswordInput] = useState('');
-  const [isLoginLoading, setIsLoginLoading] = useState(false);
-  const [loginMode, setLoginMode] = useState<'society' | 'master'>('society');
-  const [availableSocieties, setAvailableSocieties] = useState<string[]>(DEFAULT_SOCIETIES);
-  const [selectedSociety, setSelectedSociety] = useState(DEFAULT_SOCIETIES[0]);
   const [view, setView] = useState<'display' | 'control' | 'setup' | 'history'>('display');
-  const [tvLinkCopied, setTvLinkCopied] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -227,37 +160,9 @@ export default function App() {
   const [newServiceTypeDuration, setNewServiceTypeDuration] = useState(120);
   const [newCommonItemTitle, setNewCommonItemTitle] = useState('');
   const [serviceTypeMessage, setServiceTypeMessage] = useState<string | null>(null);
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [passwordOverrides, setPasswordOverrides] = useState<Record<string, string>>({});
-  const [changingPasswordSociety, setChangingPasswordSociety] = useState<string | null>(null);
-  const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
-  const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
-  const [passwordChangeSaving, setPasswordChangeSaving] = useState(false);
-  const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
-  const societyNamespace = useMemo(() => {
-    if (normalizeSocietyName(selectedSociety) === 'gmct') {
-      return null;
-    }
-
-    return slugifySocietyName(selectedSociety);
-  }, [selectedSociety]);
-
-  const scopeCollection = (...segments: string[]) => {
-    const pathSegments = societyNamespace
-      ? ['societies', societyNamespace, ...segments]
-      : segments;
-
-    return (collection as any)(db, ...pathSegments);
-  };
-
-  const scopeDoc = (...segments: string[]) => {
-    const pathSegments = societyNamespace
-      ? ['societies', societyNamespace, ...segments]
-      : segments;
-
-    return (doc as any)(db, ...pathSegments);
-  };
+  // Everything an organization owns sits under its own document; see firestore.rules.
+  const scopeCollection = (...segments: string[]) => (collection as any)(db, 'orgs', org.id, ...segments);
+  const scopeDoc = (...segments: string[]) => (doc as any)(db, 'orgs', org.id, ...segments);
 
   const [activePicker, setActivePicker] = useState<{
     type: 'time' | 'duration';
@@ -266,7 +171,7 @@ export default function App() {
   } | null>(null);
   const lastAutoResetRef = useRef(0);
   const autoStopHandledRef = useRef(false);
-  const latestAppliedUpdatedAtRef = useRef(state.updatedAt || Date.now());
+  const latestAppliedUpdatedAtRef = useRef(0);
   const forceIdleLockUntilRef = useRef(0);
 
   const serviceTypeOptions = useMemo(() => {
@@ -287,157 +192,13 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const societyFromQuery = new URLSearchParams(window.location.search).get('society')?.trim();
-    const societyFromStorage = localStorage.getItem(STATIC_SELECTED_SOCIETY_KEY)?.trim();
-    const initialSociety = societyFromQuery || societyFromStorage;
-
-    if (initialSociety) {
-      setSelectedSociety(initialSociety);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem(STATIC_SELECTED_SOCIETY_KEY, selectedSociety);
-  }, [selectedSociety]);
-
-  useEffect(() => {
-    if (isTVMode) {
-      setIsAdminUnlocked(false);
-      setAdminRole(null);
+  const handleSyncError = (error: any, operationType: OperationType, path: string) => {
+    if (error?.code === 'permission-denied') {
+      onAccessLost();
       return;
     }
-
-    if (!isStaticPagesHost) {
-      return;
-    }
-
-    const storedSessionRaw = localStorage.getItem(STATIC_ADMIN_SESSION_KEY);
-    if (!storedSessionRaw) {
-      setIsAdminUnlocked(false);
-      setAdminRole(null);
-      return;
-    }
-
-    try {
-      const storedSession = JSON.parse(storedSessionRaw) as Partial<AdminSessionSnapshot>;
-      const sessionRole = storedSession.role === 'master' ? 'master' : 'society';
-      const sessionSociety = typeof storedSession.society === 'string' ? storedSession.society : null;
-      const matchesSelectedSociety = sessionRole === 'master' || normalizeSocietyName(sessionSociety || '') === normalizeSocietyName(selectedSociety);
-
-      setAdminRole(sessionRole);
-      setIsAdminUnlocked(matchesSelectedSociety);
-      if (sessionRole === 'society' && sessionSociety) {
-        setSelectedSociety(sessionSociety);
-      }
-    } catch {
-      localStorage.removeItem(STATIC_ADMIN_SESSION_KEY);
-      setIsAdminUnlocked(false);
-      setAdminRole(null);
-    }
-  }, [isStaticPagesHost, isTVMode, selectedSociety]);
-
-  // Check server session on startup so admin state is not controlled by client storage.
-  useEffect(() => {
-    const loadSocieties = async () => {
-      if (isStaticPagesHost) {
-        const combinedSocieties = Array.from(
-          new Set([...DEFAULT_SOCIETIES, ...Object.keys(STATIC_SOCIETY_PASSWORDS)])
-        );
-        setAvailableSocieties(combinedSocieties.length > 0 ? combinedSocieties : DEFAULT_SOCIETIES);
-        setSelectedSociety((current) => resolveSocietyName(current, combinedSocieties.length > 0 ? combinedSocieties : DEFAULT_SOCIETIES));
-        return;
-      }
-
-      try {
-        const response = await fetch('/api/admin/societies', { credentials: 'include' });
-        if (!response.ok) {
-          setAvailableSocieties(DEFAULT_SOCIETIES);
-          return;
-        }
-
-        const data = await response.json();
-        const societies = Array.isArray(data.societies) && data.societies.length > 0
-          ? data.societies.filter((society: unknown): society is string => typeof society === 'string' && society.trim().length > 0)
-          : DEFAULT_SOCIETIES;
-        setAvailableSocieties(societies);
-        setSelectedSociety((current) => resolveSocietyName(current, societies));
-      } catch {
-        setAvailableSocieties(DEFAULT_SOCIETIES);
-      }
-    };
-
-    void loadSocieties();
-  }, [isStaticPagesHost]);
-
-  // Load password overrides from Firestore (set by master admin in-app).
-  useEffect(() => {
-    if (isTVMode) return;
-    const unsubscribe = onSnapshot(doc(db, 'config', 'passwords'), (snap) => {
-      if (snap.exists()) {
-        const raw = snap.data() as Record<string, unknown>;
-        const overrides: Record<string, string> = {};
-        for (const [k, v] of Object.entries(raw)) {
-          if (typeof v === 'string') overrides[k.trim()] = v;
-        }
-        setPasswordOverrides(overrides);
-      }
-    }, () => { /* ignore permission errors */ });
-    return unsubscribe;
-  }, [isTVMode]);
-
-  // Check server session on startup so admin state is not controlled by client storage.
-  useEffect(() => {
-    const checkSession = async () => {
-      if (isTVMode) {
-        setIsAdminUnlocked(false);
-        setAdminRole(null);
-        return;
-      }
-
-      if (isStaticPagesHost) {
-        return;
-      }
-
-      try {
-        const response = await fetch('/api/admin/session', { credentials: 'include' });
-        if (!response.ok) {
-          setIsAdminUnlocked(false);
-          setAdminRole(null);
-          return;
-        }
-
-        const data = await response.json();
-        setIsAdminUnlocked(Boolean(data.authenticated));
-        setAdminRole(data.authenticated ? data.role || null : null);
-        if (typeof data.society === 'string' && data.society.trim()) {
-          setSelectedSociety(data.society.trim());
-        }
-      } catch {
-        setIsAdminUnlocked(false);
-        setAdminRole(null);
-      }
-    };
-
-    void checkSession();
-  }, [isStaticPagesHost, isTVMode]);
-
-  // Test Connection
-  useEffect(() => {
-    const testConnection = async () => {
-      try {
-        await getDocFromServer(scopeDoc('service_config', 'connection_test'));
-      } catch (error) {
-        if (error instanceof Error && error.message.includes('the client is offline')) {
-          console.error("Please check your Firebase configuration. The client is offline.");
-        }
-      }
-    };
-    testConnection();
-  }, [societyNamespace]);
+    handleFirestoreError(error, operationType, path);
+  };
 
   // Firestore sync: Items
   useEffect(() => {
@@ -451,12 +212,12 @@ export default function App() {
       
       // Seed if empty
       if (newItems.length === 0 && isAdminUnlocked) {
-        seedInitialItems();
+        void seedInitialItems();
       }
     }, (error: any) => {
-      handleFirestoreError(error, OperationType.LIST, 'service_items');
+      handleSyncError(error, OperationType.LIST, 'service_items');
     });
-  }, [isAdminUnlocked, societyNamespace]);
+  }, [isAdminUnlocked, org.id]);
 
   // Firestore sync: Service Types
   useEffect(() => {
@@ -467,13 +228,13 @@ export default function App() {
       } as ServiceType));
       setServiceTypes(types);
 
-      if (isAdminUnlocked) {
-        void ensureDefaultServiceTypes(types);
+      if (types.length === 0 && isAdminUnlocked) {
+        void seedServiceTypes();
       }
     }, (error: any) => {
-      handleFirestoreError(error, OperationType.LIST, 'service_types');
+      handleSyncError(error, OperationType.LIST, 'service_types');
     });
-  }, [isAdminUnlocked, societyNamespace]);
+  }, [isAdminUnlocked, org.id]);
 
   // Firestore sync: State
   useEffect(() => {
@@ -558,12 +319,13 @@ export default function App() {
         setState(incoming);
       }
     }, (error: any) => {
-      handleFirestoreError(error, OperationType.GET, 'service_config/current');
+      handleSyncError(error, OperationType.GET, 'service_config/current');
     });
-  }, [isAdminUnlocked, societyNamespace]);
+  }, [isAdminUnlocked, org.id]);
 
   // Firestore sync: Common Items
   useEffect(() => {
+    if (!isAdminUnlocked) return;
     const q = query(scopeCollection('common_items'), orderBy('title', 'asc'));
     return onSnapshot(q, (snapshot: any) => {
       const items = snapshot.docs.map((doc: any) => ({
@@ -571,10 +333,14 @@ export default function App() {
         ...(doc.data() as Record<string, unknown>),
       } as CommonItem));
       setCommonItems(items);
+
+      if (items.length === 0 && isAdminUnlocked) {
+        void seedCommonItems();
+      }
     }, (error: any) => {
-      handleFirestoreError(error, OperationType.LIST, 'common_items');
+      handleSyncError(error, OperationType.LIST, 'common_items');
     });
-  }, [isAdminUnlocked, societyNamespace]);
+  }, [isAdminUnlocked, org.id]);
 
   // Firestore sync: Logs
   useEffect(() => {
@@ -587,9 +353,9 @@ export default function App() {
       } as ServiceLog));
       setLogs(newLogs);
     }, (error: any) => {
-      handleFirestoreError(error, OperationType.LIST, 'service_logs');
+      handleSyncError(error, OperationType.LIST, 'service_logs');
     });
-  }, [isAdminUnlocked, societyNamespace]);
+  }, [isAdminUnlocked, org.id]);
 
   const seedInitialItems = async () => {
     const batch = writeBatch(db);
@@ -619,16 +385,9 @@ export default function App() {
     await batch.commit();
   };
 
-  const ensureDefaultServiceTypes = async (currentTypes: ServiceType[]) => {
-    const existingNames = new Set(currentTypes.map((type) => type.name.trim().toLowerCase()));
-    const missingDefaults = DEFAULT_SERVICE_TYPES.filter((name) => !existingNames.has(name.trim().toLowerCase()));
-
-    if (missingDefaults.length === 0) {
-      return;
-    }
-
+  const seedServiceTypes = async () => {
     const batch = writeBatch(db);
-    missingDefaults.forEach((name) => {
+    DEFAULT_SERVICE_TYPES.forEach((name) => {
       const newDoc = doc(scopeCollection('service_types'));
       batch.set(newDoc, {
         name,
@@ -650,162 +409,6 @@ export default function App() {
 
   const deleteCommonItem = async (id: string) => {
     await deleteDoc(scopeDoc('common_items', id));
-  };
-
-  const handleLogin = async () => {
-    setLoginError(null);
-    setIsLoginLoading(true);
-    const trimmedPassword = adminPasswordInput.trim();
-    const trimmedSociety = selectedSociety.trim();
-
-    if (!trimmedPassword) {
-      setLoginError('Enter the admin password.');
-      setIsLoginLoading(false);
-      return;
-    }
-
-    if (isStaticPagesHost) {
-      if (loginMode === 'master') {
-        const masterHash = passwordOverrides['__master__'];
-        const inputHash = masterHash ? await hashPassword(trimmedPassword) : null;
-        const masterOk = masterHash ? inputHash === masterHash : trimmedPassword === STATIC_MASTER_PASSWORD;
-        if (masterOk) {
-          localStorage.setItem(STATIC_ADMIN_SESSION_KEY, JSON.stringify({ role: 'master', society: null }));
-          setAdminRole('master');
-          setIsAdminUnlocked(true);
-          setAdminPasswordInput('');
-        } else {
-          setLoginError('Invalid master password.');
-          setIsAdminUnlocked(false);
-          setAdminRole(null);
-        }
-        setIsLoginLoading(false);
-        return;
-      }
-
-      // Society login — check Firestore override hash first, then baked-in password.
-      const societyHash = passwordOverrides[trimmedSociety];
-      if (societyHash) {
-        const inputHash = await hashPassword(trimmedPassword);
-        if (inputHash === societyHash) {
-          localStorage.setItem(STATIC_ADMIN_SESSION_KEY, JSON.stringify({ role: 'society', society: trimmedSociety }));
-          setAdminRole('society');
-          setIsAdminUnlocked(true);
-          setAdminPasswordInput('');
-        } else {
-          setLoginError(`Invalid password for ${trimmedSociety}.`);
-          setIsAdminUnlocked(false);
-          setAdminRole(null);
-        }
-        setIsLoginLoading(false);
-        return;
-      }
-
-      const expectedPassword = STATIC_SOCIETY_PASSWORDS[trimmedSociety];
-      // If no society-specific password is configured, accept the master password as fallback.
-      const effectivePassword = expectedPassword || STATIC_MASTER_PASSWORD;
-      if (trimmedPassword === effectivePassword) {
-        localStorage.setItem(STATIC_ADMIN_SESSION_KEY, JSON.stringify({ role: 'society', society: trimmedSociety }));
-        setAdminRole('society');
-        setIsAdminUnlocked(true);
-        setAdminPasswordInput('');
-      } else {
-        setLoginError(`Invalid password for ${trimmedSociety}.`);
-        setIsAdminUnlocked(false);
-        setAdminRole(null);
-      }
-      setIsLoginLoading(false);
-      return;
-    }
-
-    try {
-      const requestBody: { password: string; society?: string } = { password: trimmedPassword };
-      if (loginMode === 'society') {
-        requestBody.society = trimmedSociety;
-      }
-
-      const response = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        credentials: 'include',
-        body: JSON.stringify(requestBody),
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        setLoginError(data?.message || 'Invalid admin password.');
-        setIsAdminUnlocked(false);
-        setAdminRole(null);
-        return;
-      }
-
-      const data = await response.json().catch(() => null);
-      if (typeof data?.society === 'string' && data.society.trim()) {
-        setSelectedSociety(data.society.trim());
-      }
-
-      setAdminRole(data?.role === 'master' ? 'master' : 'society');
-      setIsAdminUnlocked(true);
-      setAdminPasswordInput('');
-    } catch {
-      setLoginError('Cannot reach auth server. Start backend with npm run dev:server.');
-      setIsAdminUnlocked(false);
-      setAdminRole(null);
-    } finally {
-      setIsLoginLoading(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    if (isStaticPagesHost) {
-      localStorage.removeItem(STATIC_ADMIN_SESSION_KEY);
-      localStorage.removeItem(STATIC_ADMIN_UNLOCK_KEY);
-      setIsAdminUnlocked(false);
-      setAdminRole(null);
-      setView('display');
-      setLoginError(null);
-      return;
-    }
-
-    try {
-      await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' });
-    } catch {
-      // Ignore network errors and still lock UI locally.
-    }
-
-    setIsAdminUnlocked(false);
-    setAdminRole(null);
-    setView('display');
-    setLoginError(null);
-  };
-
-  const handleChangePassword = async (key: string) => {
-    setPasswordChangeError(null);
-    if (newPasswordInput.length < 4) {
-      setPasswordChangeError('Password must be at least 4 characters.');
-      return;
-    }
-    if (newPasswordInput !== newPasswordConfirm) {
-      setPasswordChangeError('Passwords do not match.');
-      return;
-    }
-    setPasswordChangeSaving(true);
-    try {
-      const hash = await hashPassword(newPasswordInput);
-      await setDoc(doc(db, 'config', 'passwords'), { [key]: hash }, { merge: true });
-      setChangingPasswordSociety(null);
-      setNewPasswordInput('');
-      setNewPasswordConfirm('');
-      const label = key === '__master__' ? 'Master' : key;
-      setPasswordChangeSuccess(`Password updated for ${label}.`);
-      setTimeout(() => setPasswordChangeSuccess(null), 4000);
-    } catch {
-      setPasswordChangeError('Failed to save. Check your connection.');
-    } finally {
-      setPasswordChangeSaving(false);
-    }
   };
 
   const updateServiceState = async (updates: Partial<ServiceState>) => {
@@ -1005,6 +608,7 @@ export default function App() {
     const newDoc = doc(scopeCollection('service_items'));
     await setDoc(newDoc, {
       title: newItemTitle,
+      speaker: newItemSpeaker.trim(),
       duration: newItemDuration,
       order: items.length + 1
     });
@@ -1168,7 +772,7 @@ export default function App() {
       return Math.max(0, (activeServiceType.duration * 60) - serviceTimeElapsed);
     }
     return 0;
-  }, [activeServiceType, serviceTimeElapsed]);
+  }, [activeServiceType, state.serviceStartTime, serviceTimeElapsed]);
 
   useEffect(() => {
     if (!isAdminUnlocked) {
@@ -1188,19 +792,6 @@ export default function App() {
     }
   }, [isAdminUnlocked, state.serviceStartTime, serviceRemaining, activeServiceType]);
 
-  const copyTVLink = () => {
-    const url = new URL(window.location.href);
-    url.searchParams.set('mode', 'tv');
-    if (selectedSociety.trim()) {
-      url.searchParams.set('society', selectedSociety.trim());
-    }
-    const tvUrl = `${url.origin}${url.pathname}?${url.searchParams.toString()}`;
-    navigator.clipboard.writeText(tvUrl).then(() => {
-      setTvLinkCopied(true);
-      setTimeout(() => setTvLinkCopied(false), 2000);
-    });
-  };
-
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans selection:bg-emerald-500/30">
       {/* Top Navigation */}
@@ -1210,7 +801,7 @@ export default function App() {
             <div className="w-8 h-8 bg-emerald-500 rounded-lg flex items-center justify-center">
               <Clock className="w-5 h-5 text-black" />
             </div>
-            <span className={`font-bold tracking-tight text-lg ${isAdminUnlocked ? 'hidden sm:inline' : ''}`}>SERVICE TIMER</span>
+            <span className={`font-bold tracking-tight text-lg ${isAdminUnlocked ? 'hidden sm:inline' : ''}`}>{APP_NAME}</span>
           </div>
 
           <div className="flex items-center gap-1 sm:gap-4">
@@ -1252,83 +843,11 @@ export default function App() {
             {isAdminUnlocked ? (
               <div className="flex items-center gap-3">
                 <span className="hidden md:inline text-xs uppercase tracking-widest text-emerald-400">
-                  {adminRole === 'master' ? 'Super Master' : `${selectedSociety || 'Society'} Admin`}
+                  {org.name}
                 </span>
-                <button
-                  onClick={copyTVLink}
-                  title="Copy TV display URL — open this link on the TV"
-                  className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-emerald-400 bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-full transition-colors"
-                >
-                  {tvLinkCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Tv className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{tvLinkCopied ? 'Copied!' : 'TV Link'}</span>
-                </button>
-                <button onClick={handleLogout} className="text-sm text-zinc-400 hover:text-white">Lock</button>
+                {navActions}
               </div>
-            ) : view === 'display' ? (
-              /* On display view when not logged in — show nothing */
-              null
-            ) : (
-              /* On control/setup/history when not logged in — show login form */
-              <div className="relative">
-                <div className="absolute right-0 top-full mt-2 flex flex-col items-end gap-2 bg-zinc-950 border border-white/10 rounded-2xl p-3 shadow-2xl min-w-[280px]">
-                  <div className="flex items-center gap-2 rounded-full bg-white/5 p-1 border border-white/10 w-full justify-center">
-                    <button
-                      type="button"
-                      onClick={() => setLoginMode('society')}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${loginMode === 'society' ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}`}
-                    >
-                      Society Login
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLoginMode('master')}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${loginMode === 'master' ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}`}
-                    >
-                      Super Master
-                    </button>
-                  </div>
-                  {loginMode === 'society' && (
-                    <select
-                      value={selectedSociety}
-                      disabled={isAdminUnlocked && adminRole === 'society'}
-                      onChange={(e) => setSelectedSociety(e.target.value)}
-                      className="w-full bg-zinc-900 border border-white/10 rounded-full px-3 py-1.5 text-sm focus:outline-none focus:border-emerald-500"
-                    >
-                      {availableSocieties.map((society) => (
-                        <option key={society} value={society}>{society}</option>
-                      ))}
-                    </select>
-                  )}
-                  <div className="flex items-center gap-2 w-full">
-                    <input
-                      type="password"
-                      value={adminPasswordInput}
-                      onChange={(e) => setAdminPasswordInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          void handleLogin();
-                        }
-                      }}
-                      placeholder={loginMode === 'master' ? 'Super master password' : 'Society password'}
-                      className="flex-1 bg-zinc-900 border border-white/10 rounded-full px-3 py-1.5 text-sm focus:outline-none focus:border-emerald-500"
-                    />
-                    <button 
-                      onClick={handleLogin}
-                      disabled={isLoginLoading}
-                      className="flex items-center gap-2 bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-zinc-200 transition-colors whitespace-nowrap"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      {isLoginLoading ? 'Checking...' : 'Unlock'}
-                    </button>
-                  </div>
-                  {loginError && (
-                    <span className="text-[11px] leading-4 text-red-400 text-right w-full">
-                      {loginError}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
+            ) : null}
           </div>
         </nav>
       )}
@@ -1441,15 +960,6 @@ export default function App() {
               exit={{ opacity: 0, y: -20 }}
               className="grid grid-cols-1 lg:grid-cols-3 gap-8"
             >
-              {!isAdminUnlocked && (
-                <div className="lg:col-span-3 flex items-center gap-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-6 py-4">
-                  <LogIn className="w-5 h-5 text-emerald-400 shrink-0" />
-                  <div>
-                    <p className="text-sm font-semibold text-emerald-400">Admin login required to control the service.</p>
-                    <p className="text-xs text-zinc-400 mt-0.5">Click the login panel in the top-right corner to unlock. For public/TV display, use the <span className="text-white font-medium">Display tab</span> (monitor icon).</p>
-                  </div>
-                </div>
-              )}
               {/* Left Column: Timer Controls */}
               <div className="lg:col-span-1 space-y-6">
                 {/* Service Selection & Global Timer */}
@@ -1888,74 +1398,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Change Passwords — master admin only */}
-                {adminRole === 'master' && (
-                  <div className="bg-zinc-900 border border-white/5 rounded-2xl p-6">
-                    <h2 className="text-sm font-mono text-zinc-500 uppercase tracking-widest mb-4">Society Passwords</h2>
-                    {passwordChangeSuccess && (
-                      <p className="text-xs text-emerald-400 mb-3">{passwordChangeSuccess}</p>
-                    )}
-                    <div className="space-y-3">
-                      {[...availableSocieties.map(s => ({ key: s, label: s })), { key: '__master__', label: 'Super Master' }].map(({ key, label }) => (
-                        <div key={key}>
-                          {changingPasswordSociety === key ? (
-                            <div className="bg-white/5 rounded-xl p-4 space-y-3">
-                              <p className="text-xs text-zinc-400 uppercase tracking-widest font-mono">{label}</p>
-                              <input
-                                type="password"
-                                value={newPasswordInput}
-                                onChange={(e) => { setNewPasswordInput(e.target.value); setPasswordChangeError(null); }}
-                                placeholder="New password"
-                                className="w-full bg-zinc-950 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500"
-                              />
-                              <input
-                                type="password"
-                                value={newPasswordConfirm}
-                                onChange={(e) => { setNewPasswordConfirm(e.target.value); setPasswordChangeError(null); }}
-                                placeholder="Confirm password"
-                                className="w-full bg-zinc-950 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-emerald-500"
-                              />
-                              {passwordChangeError && (
-                                <p className="text-xs text-red-400">{passwordChangeError}</p>
-                              )}
-                              <div className="flex gap-2">
-                                <button
-                                  onClick={() => void handleChangePassword(key)}
-                                  disabled={passwordChangeSaving}
-                                  className="flex-1 bg-emerald-500 text-black px-3 py-2 rounded-lg text-xs font-bold hover:bg-emerald-400 transition-colors disabled:opacity-50"
-                                >
-                                  {passwordChangeSaving ? 'Saving…' : 'Save'}
-                                </button>
-                                <button
-                                  onClick={() => { setChangingPasswordSociety(null); setNewPasswordInput(''); setNewPasswordConfirm(''); setPasswordChangeError(null); }}
-                                  className="px-3 py-2 rounded-lg text-xs text-zinc-400 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-between bg-white/5 rounded-xl px-4 py-3">
-                              <span className="text-sm font-medium">
-                                {label}
-                                {passwordOverrides[key] && (
-                                  <span className="ml-2 text-[10px] text-emerald-500 uppercase tracking-widest">custom</span>
-                                )}
-                              </span>
-                              <button
-                                onClick={() => { setChangingPasswordSociety(key); setNewPasswordInput(''); setNewPasswordConfirm(''); setPasswordChangeError(null); }}
-                                className="text-xs text-zinc-400 hover:text-white bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-lg transition-colors"
-                              >
-                                Change
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
                 {/* Common Items Management */}
                 <div className="bg-zinc-900 border border-white/5 rounded-2xl p-6">
                   <h2 className="text-sm font-mono text-zinc-500 uppercase tracking-widest mb-6">Manage Common Items</h2>
@@ -2090,16 +1532,16 @@ export default function App() {
       {/* Footer Info */}
       {!isFullscreen && !isTVMode && (
         <footer className="fixed bottom-0 left-0 right-0 h-12 border-t border-white/5 bg-zinc-950/80 backdrop-blur-md flex items-center justify-between px-6 text-[10px] text-zinc-600 uppercase tracking-[0.2em]">
-          <div>System Status: Operational</div>
+          <div className="hidden sm:block">System Status: Operational</div>
           <div className="flex gap-6">
             <span>{currentTime.toDateString()}</span>
-            <span>Church Service Management v1.0</span>
+            <span>{APP_NAME}</span>
           </div>
         </footer>
       )}
 
       <OfflineNotice />
-      {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt society={selectedSociety} />}
+      {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt />}
 
       {/* Global Time Picker Overlay */}
       <TimePicker 
