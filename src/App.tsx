@@ -120,7 +120,9 @@ const DEFAULT_SERVICE_TYPES = [
 const STALE_ITEM_TIMER_MS = 1000 * 60 * 60 * 6;
 const STALE_SERVICE_TIMER_MS = 1000 * 60 * 60 * 12;
 const STALE_APP_STATE_MS = 1000 * 60 * 60 * 6;
-export interface AppProps {
+export const isEndOfService = (item: ServiceItem) => item.title?.trim().toUpperCase() === 'END OF SERVICE';
+
+interface AppProps {
   org: { id: string; name: string };
   // False on the TV display, which shows the timer without a login.
   canEdit: boolean;
@@ -240,7 +242,8 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
   useEffect(() => {
     return onSnapshot(scopeDoc('service_config', 'current'), (snapshot: any) => {
       if (snapshot.exists()) {
-        const incoming = snapshot.data() as ServiceState;
+        // A new organization's first save holds only some of the fields, so fill in the rest.
+        const incoming: ServiceState = { activeItemId: null, activeServiceTypeId: null, startTime: null, serviceStartTime: null, updatedAt: 0, status: 'idle', remainingSeconds: 0, timerThreshold: 120, ...snapshot.data() };
         const incomingUpdatedAt = incoming.updatedAt || 0;
         if (incomingUpdatedAt > 0 && incomingUpdatedAt < latestAppliedUpdatedAtRef.current) {
           return;
@@ -494,21 +497,21 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
     if (state.status === 'running' && state.startTime) {
       await safeRecordLog();
     }
-    await forceIdleState();
+    // Only this item goes back to its full time. The service keeps running.
+    const item = items.find(i => i.id === state.activeItemId);
+    await updateServiceState({ status: 'idle', startTime: null, remainingSeconds: (item?.duration ?? 0) * 60 });
   };
 
   const [serviceComplete, setServiceComplete] = useState(false);
-  const selectItem = async (itemId: string) => {
+  // One press: finish whatever is running and start this item's countdown.
+  const startItem = async (item: ServiceItem) => {
     if (!isAdminUnlocked) return;
-    const item = items.find(i => i.id === itemId);
-    if (!item) return;
 
-    // If there was an active item running, record it
     if (state.status === 'running' && state.startTime) {
       await safeRecordLog();
     }
 
-    if (item.title && item.title.trim().toUpperCase() === 'END OF SERVICE') {
+    if (isEndOfService(item)) {
       await forceIdleState();
       setServiceComplete(true);
       setTimeout(() => setServiceComplete(false), 10000); // Hide after 10s
@@ -516,14 +519,14 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
     }
 
     setServiceComplete(false);
-    // Auto-start service timer if a service type is selected but session hasn't started yet.
-    const autoStartService = state.activeServiceTypeId && !state.serviceStartTime;
+    forceIdleLockUntilRef.current = 0;
+    const now = Date.now();
     await updateServiceState({
-      activeItemId: itemId,
-      status: 'idle',
-      startTime: null,
+      activeItemId: item.id,
+      status: 'running',
+      startTime: now,
       remainingSeconds: item.duration * 60,
-      ...(autoStartService ? { serviceStartTime: Date.now() } : {})
+      ...(state.activeServiceTypeId && !state.serviceStartTime ? { serviceStartTime: now } : {})
     });
   };
 
@@ -541,17 +544,6 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
       console.error('startService failed:', error);
       alert('Failed to start service timer. Check console for details.');
     }
-  };
-
-  const resetService = async () => {
-    if (!isAdminUnlocked) return;
-    
-    // Record final activity if running
-    if (state.status === 'running' && state.startTime) {
-      await safeRecordLog();
-    }
-
-    await forceIdleState();
   };
 
   const stopAllTimers = async () => {
@@ -645,26 +637,6 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
     }
   };
 
-  const quickStartByNumber = async (num: number) => {
-    const item = items[num - 1];
-    if (item) {
-      // If there was an active item running, record it
-      if (state.status === 'running' && state.startTime) {
-        await safeRecordLog();
-      }
-
-      forceIdleLockUntilRef.current = 0;
-      const autoStartSvc = state.activeServiceTypeId && !state.serviceStartTime;
-      await updateServiceState({
-        activeItemId: item.id,
-        status: 'running',
-        startTime: Date.now(),
-        remainingSeconds: item.duration * 60,
-        ...(autoStartSvc ? { serviceStartTime: Date.now() } : {})
-      });
-    }
-  };
-
   const deleteItem = async (id: string) => {
     if (!isAdminUnlocked) return;
     
@@ -747,6 +719,11 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
 
   const activeItem = items.find(i => i.id === state.activeItemId);
   const activeServiceType = serviceTypes.find(t => t.id === state.activeServiceTypeId);
+  const itemAction = (item: ServiceItem) => {
+    if (isEndOfService(item)) return 'FINISH';
+    if (item.id !== state.activeItemId || state.status === 'idle') return 'START';
+    return state.status === 'running' ? 'PAUSE' : 'RESUME';
+  };
   const isCritical = currentRemaining <= 60 && currentRemaining > 0;
   const isFinalTwoMinutes = state.status === 'running' && currentRemaining <= 120 && currentRemaining > 0;
   const isTimeUp = currentRemaining <= 0 && state.status !== 'idle';
@@ -796,44 +773,48 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans selection:bg-emerald-500/30">
       {/* Top Navigation */}
       {!isFullscreen && !isTVMode && (
-        <nav className="fixed top-0 left-0 right-0 h-16 border-b border-white/5 bg-zinc-950/80 backdrop-blur-md z-50 flex items-center justify-between px-6">
-          <div className="flex items-center gap-3">
+        <nav className="fixed top-0 left-0 right-0 h-16 border-b border-white/5 bg-zinc-950/80 backdrop-blur-md z-50 flex items-center justify-between px-3 sm:px-6">
+          <div className={`items-center gap-3 ${isAdminUnlocked ? 'hidden sm:flex' : 'flex'}`}>
             <div className="w-8 h-8 bg-emerald-500 rounded-lg flex items-center justify-center">
               <Clock className="w-5 h-5 text-black" />
             </div>
             <span className={`font-bold tracking-tight text-lg ${isAdminUnlocked ? 'hidden sm:inline' : ''}`}>{APP_NAME}</span>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-4">
+          <div className="flex flex-1 sm:flex-none items-center justify-between gap-1 sm:gap-4">
             <button 
               onClick={() => setView('display')}
-              className={`p-2 rounded-lg transition-colors ${view === 'display' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
+              className={`flex flex-col items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-lg transition-colors ${view === 'display' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
               title="Display View"
             >
               <Monitor className="w-5 h-5" />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">TV view</span>
             </button>
             <button 
               onClick={() => setView('control')}
-              className={`p-2 rounded-lg transition-colors ${view === 'control' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
+              className={`flex flex-col items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-lg transition-colors ${view === 'control' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
               title="Control Panel"
             >
               <LayoutDashboard className="w-5 h-5" />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Control</span>
             </button>
             {isAdminUnlocked && (
               <>
                 <button 
                   onClick={() => setView('history')}
-                  className={`p-2 rounded-lg transition-colors ${view === 'history' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
+                  className={`flex flex-col items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-lg transition-colors ${view === 'history' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
                   title="Service History"
                 >
                   <History className="w-5 h-5" />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">History</span>
                 </button>
                 <button 
                   onClick={() => setView('setup')}
-                  className={`p-2 rounded-lg transition-colors ${view === 'setup' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
+                  className={`flex flex-col items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-lg transition-colors ${view === 'setup' ? 'bg-white/10 text-emerald-400' : 'text-zinc-400 hover:text-white'}`}
                   title="Setup & Order"
                 >
                   <Settings className="w-5 h-5" />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Setup</span>
                 </button>
               </>
             )}
@@ -841,7 +822,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
             <div className="hidden sm:block h-6 w-px bg-white/10 mx-2" />
             
             {isAdminUnlocked ? (
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5 sm:gap-3">
                 <span className="hidden md:inline text-xs uppercase tracking-widest text-emerald-400">
                   {org.name}
                 </span>
@@ -852,7 +833,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
         </nav>
       )}
 
-      <main className={`${(!isFullscreen && !isTVMode) ? 'pt-24' : 'pt-0'} pb-12 px-6 max-w-7xl mx-auto min-h-screen flex flex-col justify-center`}>
+      <main className={`${(!isFullscreen && !isTVMode) ? 'pt-24 pb-12' : 'py-0'} px-6 max-w-7xl mx-auto min-h-screen flex flex-col justify-center`}>
         <AnimatePresence mode="wait">
           {(isTVMode || view === 'display') ? (
             <motion.div 
@@ -863,15 +844,15 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
               className="flex flex-col items-center justify-center min-h-[70vh] text-center"
             >
               {/* Current Wall Clock & Service Duration */}
-              <div className="flex flex-col items-center mb-12">
-                <div className="text-zinc-500 font-mono text-xs md:text-sm tracking-[0.4em] uppercase mb-3">
+              <div className="flex flex-col items-center mb-[3vh]">
+                <div className="text-zinc-500 font-mono text-xs md:text-sm tracking-[0.4em] uppercase mb-[1vh]">
                   Current Time
                 </div>
-                <div className="font-mono tabular-nums text-white bg-white/5 border border-emerald-500/40 rounded-2xl px-6 md:px-10 py-3 md:py-5 text-5xl sm:text-6xl md:text-7xl lg:text-8xl xl:text-9xl tracking-[0.08em] font-black leading-none shadow-[0_0_40px_rgba(16,185,129,0.15)]">
+                <div className="font-mono tabular-nums text-white bg-white/5 border border-emerald-500/40 rounded-2xl px-[3vw] py-[1.5vh] text-[min(10vw,11vh)] tracking-[0.08em] font-black leading-none shadow-[0_0_40px_rgba(16,185,129,0.15)]">
                   {currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </div>
                 {state.serviceStartTime && activeServiceType && serviceRemaining > 0 && (
-                  <div className="mt-4 flex items-center gap-3 text-emerald-500/60 font-mono text-sm tracking-widest uppercase">
+                  <div className="mt-[1vh] flex items-center gap-3 text-emerald-500/60 font-mono text-sm tracking-widest uppercase">
                     <span className="opacity-50">SERVICE DURATION:</span>
                     <span className="font-bold">{formatTime(serviceTimeElapsed)}</span>
                   </div>
@@ -880,7 +861,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
 
               {/* Service Type Info */}
               {activeServiceType && state.serviceStartTime && serviceRemaining > 0 && (
-                <div className="mb-8 flex flex-col items-center">
+                <div className="mb-[2vh] flex flex-col items-center">
                   <span className="text-zinc-500 font-mono text-xs tracking-widest uppercase mb-2">SERVICE TYPE</span>
                   <div className="bg-white/5 border border-white/10 px-6 py-2 rounded-full flex items-center gap-4">
                     <span className="text-emerald-400 font-bold uppercase">{activeServiceType.name}</span>
@@ -898,11 +879,11 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                 <span className="text-emerald-500 font-mono text-lg tracking-[0.4em] uppercase opacity-70">
                   CURRENTLY PROCEEDING
                 </span>
-                <h1 className={`text-6xl md:text-8xl font-black tracking-tighter mt-6 uppercase ${isTimeUp ? 'text-red-500' : ''}`}>
+                <h1 className={`text-[min(13vw,9vh)] leading-none font-black tracking-tighter mt-[1.5vh] uppercase ${isTimeUp ? 'text-red-500' : ''}`}>
                   {isTimeUp ? "TIME IS UP" : (activeItem?.title || "NO ACTIVE ITEM")}
                 </h1>
                 {activeItem?.speaker && !isTimeUp && (
-                  <div className="mt-4 text-emerald-500/60 font-mono text-xl tracking-[0.2em] uppercase">
+                  <div className="mt-[1vh] text-emerald-500/60 font-mono text-[max(1rem,2.2vh)] tracking-[0.2em] uppercase">
                     BY: {activeItem.speaker}
                   </div>
                 )}
@@ -910,7 +891,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
 
 
               {/* Big Countdown or Service Complete */}
-              <div className="mt-4 min-h-[10vw] flex items-center justify-center">
+              <div className="mt-[1.5vh] min-h-[10vh] flex items-center justify-center">
                 {serviceComplete ? (
                   <div className="flex flex-col items-center gap-3">
                     <span className="font-mono text-4xl md:text-6xl lg:text-7xl text-emerald-400 font-black tracking-widest uppercase">Service Complete</span>
@@ -918,7 +899,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                   </div>
                 ) : showCountdown ? (
                   <div className={`font-mono tabular-nums transition-colors duration-500 ${isTimeUp || isCritical ? 'text-red-500' : 'text-white'}`}>
-                    <span className={`text-[18vw] leading-none font-bold ${isFinalTwoMinutes ? 'animate-pulse' : ''}`}>
+                    <span className={`text-[min(24vw,24vh)] leading-none font-bold ${isFinalTwoMinutes ? 'animate-pulse' : ''}`}>
                       {formatTime(currentRemaining)}
                     </span>
                   </div>
@@ -933,7 +914,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                 <motion.div 
                   initial={{ opacity: 0, scale: 0.9 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  className="mt-12 flex items-center gap-4 text-red-500 bg-red-500/10 px-8 py-4 rounded-full border border-red-500/20"
+                  className="mt-[1.5vh] flex items-center gap-4 text-red-500 bg-red-500/10 px-8 py-[1vh] rounded-full border border-red-500/20"
                 >
                   <AlertCircle className="w-8 h-8" />
                   <span className="font-bold text-xl uppercase tracking-[0.3em]">Final Minute Warning</span>
@@ -989,28 +970,20 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                           {formatTime(serviceRemaining)}
                         </div>
                       </div>
-                      <div className="flex gap-2">
-                        {!state.serviceStartTime ? (
-                          <button 
-                            disabled={!state.activeServiceTypeId || !isAdminUnlocked}
-                            onClick={startService}
-                            className="bg-emerald-500 text-black p-2 rounded-lg hover:bg-emerald-400 disabled:opacity-50"
-                            title="Start Service Session"
-                          >
-                            <Play className="w-5 h-5" />
-                          </button>
-                        ) : (
-                          <button 
-                            disabled={!isAdminUnlocked}
-                            onClick={resetService}
-                            className="bg-zinc-800 text-white p-2 rounded-lg hover:bg-zinc-700"
-                            title="Reset Service Session"
-                          >
-                            <RotateCcw className="w-5 h-5" />
-                          </button>
-                        )}
-                      </div>
+                      {!state.serviceStartTime ? (
+                        <button 
+                          disabled={!state.activeServiceTypeId || !isAdminUnlocked}
+                          onClick={startService}
+                          className="flex items-center gap-2 bg-emerald-500 text-black px-3 py-2.5 rounded-lg text-sm font-bold hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Play className="w-4 h-4" />
+                          START SERVICE
+                        </button>
+                      ) : (
+                        <span className="text-xs font-bold text-emerald-400">RUNNING</span>
+                      )}
                     </div>
+                    {!state.activeServiceTypeId && <p className="text-xs text-zinc-400">Choose a service above, then press START SERVICE.</p>}
 
                     <button
                       disabled={!isAdminUnlocked}
@@ -1030,7 +1003,7 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                       {formatTime(currentRemaining)}
                     </div>
                     <div className="text-emerald-500 text-sm font-bold uppercase tracking-widest">
-                      {activeItem?.title || "Select an item"}
+                      {activeItem?.title || "Press START beside an item"}
                     </div>
                   </div>
 
@@ -1045,15 +1018,15 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                       } disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-emerald-500/10`}
                     >
                       {state.status === 'running' ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-                      {state.status === 'running' ? 'PAUSE' : 'START'}
+                      {state.status === 'running' ? 'PAUSE' : state.status === 'paused' ? 'RESUME' : 'START'}
                     </button>
                     <button 
                       disabled={!activeItem || !isAdminUnlocked}
                       onClick={resetTimer}
-                      className="flex items-center justify-center gap-2 py-4 rounded-xl font-bold bg-zinc-800 text-white hover:bg-zinc-700 disabled:opacity-50"
+                      className="flex items-center justify-center gap-2 py-4 rounded-xl text-sm sm:text-base font-bold bg-zinc-800 text-white hover:bg-zinc-700 disabled:opacity-50"
                     >
                       <RotateCcw className="w-5 h-5" />
-                      RESET
+                      RESET ITEM
                     </button>
                   </div>
                 </div>
@@ -1063,13 +1036,13 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                   <h2 className="text-sm font-mono text-zinc-500 uppercase tracking-widest mb-4">Quick Start by Number</h2>
                   <select 
                     disabled={!isAdminUnlocked}
-                    onChange={(e) => quickStartByNumber(parseInt(e.target.value))}
+                    onChange={(e) => { const item = items.find(i => i.id === e.target.value); if (item) void startItem(item); }}
                     className="w-full bg-zinc-950 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:border-emerald-500 appearance-none cursor-pointer"
-                    defaultValue=""
+                    value=""
                   >
                     <option value="" disabled>Select Item Number...</option>
-                    {items.map((_, i) => (
-                      <option key={i} value={i + 1}>Item #{i + 1}: {items[i].title}</option>
+                    {items.map((item, i) => (
+                      <option key={item.id} value={item.id}>Item #{i + 1}: {item.title}</option>
                     ))}
                   </select>
                 </div>
@@ -1114,11 +1087,12 @@ export default function App({ org, canEdit: isAdminUnlocked, isTVMode = false, n
                         
                         <button 
                           disabled={!isAdminUnlocked}
-                          onClick={() => selectItem(item.id)}
-                          className={`p-3 rounded-xl transition-all disabled:opacity-30 disabled:cursor-not-allowed ${state.activeItemId === item.id ? 'bg-emerald-500 text-black' : 'bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10'}`}
-                          title="Select for Timer"
+                          onClick={() => void (state.activeItemId === item.id ? toggleTimer() : startItem(item))}
+                          aria-label={`${itemAction(item)} ${item.title}`}
+                          className={`flex items-center justify-center gap-2 w-28 py-3 rounded-xl text-sm font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed ${state.activeItemId === item.id ? 'bg-emerald-500 text-black' : 'bg-white/10 text-white hover:bg-white/20'}`}
                         >
-                          <Play className="w-5 h-5" />
+                          {itemAction(item) === 'PAUSE' ? <Pause className="w-4 h-4" /> : isEndOfService(item) ? null : <Play className="w-4 h-4" />}
+                          {itemAction(item)}
                         </button>
                       </div>
                     ))}
