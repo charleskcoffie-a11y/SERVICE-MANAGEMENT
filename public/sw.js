@@ -14,7 +14,14 @@ async function saveShell(response) {
   const cache = await caches.open(CACHE);
   await Promise.all(
     wanted.map(async (url) => {
-      if (!(await cache.match(url))) await cache.add(url);
+      if (await cache.match(url)) return;
+      const file = await fetch(url, { cache: 'no-cache' });
+      // While a release is going out, the host can answer with the web page instead of the
+      // file. Saving that would leave the app blank, so give up and try on the next open.
+      if (!file.ok || (file.headers.get('content-type') || '').includes('text/html')) {
+        throw new Error(`Not ready yet: ${url}`);
+      }
+      await cache.put(url, file);
     })
   );
   await cache.put(SHELL, response);
