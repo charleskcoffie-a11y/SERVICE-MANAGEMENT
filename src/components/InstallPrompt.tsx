@@ -29,7 +29,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 });
 window.addEventListener('appinstalled', () => setSavedPrompt(null));
 
-export function InstallPrompt() {
+export function InstallPrompt({ society }: { society: string }) {
   const [prompt, setPrompt] = useState(savedPrompt);
   const [showSteps, setShowSteps] = useState(false);
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY) === 'true');
@@ -45,6 +45,11 @@ export function InstallPrompt() {
 
   const install = async () => {
     if (!prompt) {
+      // Put the society in the address and drop the manifest so iOS saves that address (see index.html).
+      const url = new URL(window.location.href);
+      url.searchParams.set('society', society);
+      window.history.replaceState(null, '', url);
+      document.querySelector('link[rel="manifest"]')?.remove();
       setShowSteps(!showSteps);
       return;
     }

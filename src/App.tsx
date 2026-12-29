@@ -2099,7 +2099,7 @@ export default function App() {
       )}
 
       <OfflineNotice />
-      {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt />}
+      {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt society={selectedSociety} />}
 
       {/* Global Time Picker Overlay */}
       <TimePicker 
