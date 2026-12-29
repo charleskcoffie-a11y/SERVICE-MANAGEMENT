@@ -2098,7 +2098,7 @@ export default function App() {
         </footer>
       )}
 
-      <OfflineNotice />
+      {!isTVMode && <OfflineNotice />}
       {!isFullscreen && !isTVMode && view === 'display' && <InstallPrompt society={selectedSociety} />}
 
       {/* Global Time Picker Overlay */}
